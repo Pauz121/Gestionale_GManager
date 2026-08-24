@@ -330,7 +330,7 @@ final class GymManagerRepository: ObservableObject {
             row.signedURL = try? await client.storage.from("client-documents").createSignedURL(path: path, expiresIn: 900)
             return row
         } catch {
-            try? await client.storage.from("client-documents").remove(paths: [path])
+            _ = try? await client.storage.from("client-documents").remove(paths: [path])
             throw error
         }
     }

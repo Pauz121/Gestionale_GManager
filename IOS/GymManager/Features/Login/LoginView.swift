@@ -61,7 +61,7 @@ struct LoginView: View {
                         if let loginError = authStore.loginError {
                             Label(loginError, systemImage: "exclamationmark.circle")
                                 .font(.footnote).foregroundStyle(GMColors.brand)
-                                .accessibilityLiveRegion(.assertive)
+                                .accessibilityLabel("Errore: \(loginError)")
                         }
 
                         Button(action: authenticate) {

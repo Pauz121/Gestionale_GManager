@@ -33,7 +33,7 @@ final class AuthStore: ObservableObject {
         guard listenerTask == nil else { return }
         listenerTask = Task { [weak self] in
             guard let self else { return }
-            for await (_, session) in await auth.authStateChanges {
+            for await (_, session) in auth.authStateChanges {
                 guard !Task.isCancelled else { return }
                 if let session {
                     await resolve(userID: session.user.id)
