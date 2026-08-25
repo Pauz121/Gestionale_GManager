@@ -16,119 +16,254 @@ final class TrainerHomeViewModel: ObservableObject {
             self.error = AppError.userFacing(error, fallback: "Impossibile aggiornare la Home.").localizedDescription
         }
     }
+
+    func complete(_ task: AgendaTask) async {
+        do {
+            try await GymManagerRepository.shared.setAgendaTask(task, completed: true)
+            await load()
+        } catch {
+            self.error = AppError.userFacing(error, fallback: "Completamento non riuscito.").localizedDescription
+        }
+    }
+
+    func save(existing: AgendaTask, draft: AgendaDraft) async throws {
+        let payload = AgendaTaskPayload(
+            trainerID: nil,
+            clientID: draft.clientID,
+            title: draft.title,
+            content: draft.description,
+            taskDate: draft.date.map(GMDate.dateKey),
+            taskTime: draft.time.map(Self.timeKey),
+            priority: draft.priority
+        )
+        _ = try await GymManagerRepository.shared.updateAgendaTask(id: existing.id, payload: payload)
+        await load()
+    }
+
+    private static func timeKey(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter.string(from: date)
+    }
 }
 
 struct TrainerHomeView: View {
     let user: GMUser
     @StateObject private var model = TrainerHomeViewModel()
+    @State private var editingTask: AgendaTask?
+
+    private var scheduledAppointments: [Appointment] {
+        model.snapshot?.appointmentsToday.filter { $0.status == .scheduled } ?? []
+    }
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                GMAsyncContent(value: model.snapshot, isLoading: model.isLoading, error: model.error) {
-                    Task { await model.load() }
-                } content: { snapshot in
-                    content(snapshot)
-                } empty: {
-                    GMEmptyState(symbol: "rectangle.stack", title: "Home vuota", message: "Trascina verso il basso per aggiornare.")
+            List {
+                Section {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(Date().formatted(.dateTime.weekday(.wide).day().month(.wide)))
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(GMColors.brand)
+                        Text("Ciao, \(user.displayName)").font(GMTypography.pageTitle)
+                    }
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 2, trailing: 0))
                 }
-                .padding(GMSpacing.large)
+
+                if model.isLoading && model.snapshot == nil {
+                    GMLoadingView().listRowBackground(Color.clear)
+                } else if let error = model.error, model.snapshot == nil {
+                    GMErrorView(message: error) { reload() }.listRowBackground(Color.clear)
+                } else if let snapshot = model.snapshot {
+                    Section {
+                        TodayAppointmentsCard(appointments: scheduledAppointments, user: user)
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
+
+                    Section {
+                        if snapshot.openTasks.isEmpty {
+                            GMCard { Text("Nessuna attività aperta").foregroundStyle(.secondary) }
+                                .listRowBackground(Color.clear)
+                        } else {
+                            ForEach(snapshot.openTasks) { task in
+                                HomeAgendaTaskRow(task: task)
+                                    .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                                        Button {
+                                            Task { await model.complete(task) }
+                                        } label: {
+                                            Label("Completa", systemImage: "checkmark")
+                                        }
+                                        .tint(GMColors.success)
+                                    }
+                                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                        Button { editingTask = task } label: {
+                                            Label("Modifica", systemImage: "pencil")
+                                        }
+                                        .tint(GMColors.info)
+                                    }
+                            }
+                        }
+                    } header: {
+                        Text("PROSSIME ATTIVITÀ")
+                    }
+
+                    Section {
+                        NavigationLink { PaymentsView() } label: {
+                            PaymentSummaryCard(subscriptions: snapshot.subscriptions)
+                        }
+                        .buttonStyle(.plain)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                    }
+                } else {
+                    GMEmptyState(symbol: "rectangle.stack", title: "Home vuota", message: "Trascina verso il basso per aggiornare.")
+                        .listRowBackground(Color.clear)
+                }
             }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
             .background(GMColors.canvas)
             .navigationTitle("Home")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "person.2.fill")
+                        Text("\(model.snapshot?.activeClients ?? 0)").font(.subheadline.bold())
+                    }
+                    .foregroundStyle(GMColors.brand)
+                    .padding(.horizontal, 9).padding(.vertical, 5)
+                    .background(GMColors.brand.opacity(0.09))
+                    .clipShape(Capsule())
+                    .accessibilityLabel("\(model.snapshot?.activeClients ?? 0) clienti attivi")
+                }
+            }
             .refreshable { await model.load() }
             .task { if model.snapshot == nil { await model.load() } }
+            .sheet(item: $editingTask) { task in
+                AgendaFormSheet(clients: model.snapshot?.clients ?? [], existing: task) { draft in
+                    try await model.save(existing: task, draft: draft)
+                }
+            }
         }
     }
 
-    @ViewBuilder
-    private func content(_ snapshot: TrainerHomeSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: GMSpacing.xLarge) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Ciao, \(user.displayName)").font(GMTypography.pageTitle)
-                Text(Date().formatted(.dateTime.weekday(.wide).day().month(.wide)))
-                    .foregroundStyle(.secondary)
-            }
-
-            HStack(spacing: GMSpacing.medium) {
-                KPIView(title: "Clienti attivi", value: "\(snapshot.activeClients)", symbol: "person.2.fill", tint: GMColors.brand)
-                KPIView(title: "Appuntamenti", value: "\(snapshot.appointmentsToday.filter { $0.status == .scheduled }.count)", symbol: "calendar", tint: GMColors.info)
-            }
-
-            GMSectionHeader(title: "Prossimo appuntamento")
-            if let next = snapshot.appointmentsToday.first(where: { $0.status == .scheduled && ($0.startDate ?? .distantPast) > Date() }) {
-                GMCard {
-                    HStack(spacing: GMSpacing.large) {
-                        VStack {
-                            Text(GMDate.displayTime(next.startsAt)).font(.title3.bold()).foregroundStyle(GMColors.brand)
-                            Text(GMFormat.duration(start: next.startDate, end: next.endDate)).font(.caption).foregroundStyle(.secondary)
-                        }
-                        Divider().frame(height: 46)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(next.clientName).font(.headline)
-                            Text(next.title).foregroundStyle(.secondary)
-                            GMBadge(text: next.appointmentType.label, tint: GMColors.info)
-                        }
-                        Spacer()
-                    }
-                }
-            } else {
-                GMEmptyState(symbol: "calendar.badge.checkmark", title: "Nessun altro appuntamento", message: "La giornata non ha altri impegni programmati.")
-                    .frame(minHeight: 150)
-            }
-
-            GMSectionHeader(title: "Agenda", subtitle: "Le prossime attività da completare")
-            GMCard {
-                if snapshot.openTasks.isEmpty {
-                    Text("Nessuna attività aperta").foregroundStyle(.secondary)
-                } else {
-                    VStack(spacing: 0) {
-                        ForEach(snapshot.openTasks) { task in
-                            HStack(alignment: .top, spacing: GMSpacing.medium) {
-                                Circle().fill(priorityColor(task.normalizedPriority)).frame(width: 9, height: 9).padding(.top, 6)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(task.displayTitle).font(.subheadline.weight(.semibold))
-                                    Text(task.taskDate.map(GMDate.displayDate) ?? "Senza data").font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                GMBadge(text: task.normalizedPriority.label, tint: priorityColor(task.normalizedPriority))
-                            }
-                            .padding(.vertical, GMSpacing.small)
-                            if task.id != snapshot.openTasks.last?.id { Divider() }
-                        }
-                    }
-                }
-            }
-
-            NavigationLink {
-                PaymentsView()
-            } label: {
-                PaymentSummaryCard(subscriptions: snapshot.subscriptions)
-            }
-            .buttonStyle(.plain)
-        }
-    }
-
-    private func priorityColor(_ priority: AgendaPriority) -> Color {
-        switch priority { case .high: GMColors.brand; case .normal: GMColors.warning; case .low: GMColors.success }
-    }
+    private func reload() { Task { await model.load() } }
 }
 
-private struct KPIView: View {
-    let title: String
-    let value: String
-    let symbol: String
-    let tint: Color
+private struct TodayAppointmentsCard: View {
+    let appointments: [Appointment]
+    let user: GMUser
 
     var body: some View {
         GMCard {
-            VStack(alignment: .leading, spacing: GMSpacing.small) {
-                Image(systemName: symbol).font(.title2).foregroundStyle(tint)
-                Text(value).font(.system(size: 34, weight: .bold, design: .rounded))
-                Text(title).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("APPUNTAMENTI DI OGGI").font(.caption2.bold()).foregroundStyle(GMColors.brand)
+                    Text("\(appointments.count)").font(.system(size: 30, weight: .bold, design: .rounded))
+                }
+                Spacer()
+                Image(systemName: "calendar").font(.title2).foregroundStyle(GMColors.brand)
+            }
+            Divider().padding(.vertical, 4)
+            if appointments.isEmpty {
+                Text("Nessun appuntamento programmato").foregroundStyle(.secondary).padding(.vertical, 12)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(appointments) { appointment in
+                            Group {
+                                if appointment.appointmentType == .training, appointment.workoutPlanID != nil {
+                                    NavigationLink {
+                                        AppointmentWorkoutFlowView(appointment: appointment, user: user)
+                                    } label: {
+                                        HomeAppointmentRow(appointment: appointment)
+                                    }
+                                } else {
+                                    NavigationLink {
+                                        HomeAppointmentSummaryView(appointment: appointment)
+                                    } label: {
+                                        HomeAppointmentRow(appointment: appointment)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            if appointment.id != appointments.last?.id { Divider() }
+                        }
+                    }
+                }
+                .frame(maxHeight: 290)
             }
         }
-        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct HomeAppointmentRow: View {
+    let appointment: Appointment
+
+    var body: some View {
+        HStack(spacing: GMSpacing.medium) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(GMDate.displayTime(appointment.startsAt)).font(.caption.bold()).foregroundStyle(GMColors.brand)
+                Text(appointment.clientName).font(.headline).foregroundStyle(.primary)
+                Text(appointment.title).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            Image(systemName: appointment.workoutPlanID == nil ? "chevron.right" : "dumbbell.fill")
+                .foregroundStyle(appointment.workoutPlanID == nil ? Color.secondary : GMColors.brand)
+        }
+        .padding(.vertical, 10)
+        .contentShape(Rectangle())
+    }
+}
+
+private struct HomeAppointmentSummaryView: View {
+    let appointment: Appointment
+    var body: some View {
+        List {
+            LabeledContent("Cliente", value: appointment.clientName)
+            LabeledContent("Inizio", value: appointment.startDate?.formatted(date: .abbreviated, time: .shortened) ?? appointment.startsAt)
+            LabeledContent("Durata", value: GMFormat.duration(start: appointment.startDate, end: appointment.endDate))
+            LabeledContent("Tipo", value: appointment.appointmentType.label)
+            if let notes = appointment.notes, !notes.isEmpty { Section("Note") { Text(notes) } }
+        }
+        .navigationTitle("Appuntamento")
+        .navigationBarTitleDisplayMode(.inline)
+        .gmPageBackground()
+    }
+}
+
+private struct HomeAgendaTaskRow: View {
+    let task: AgendaTask
+
+    var body: some View {
+        HStack(alignment: .top, spacing: GMSpacing.medium) {
+            Circle().fill(priorityColor).frame(width: 9, height: 9).padding(.top, 6)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(task.displayTitle).font(.subheadline.weight(.semibold))
+                if task.content != task.displayTitle {
+                    Text(task.content).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
+                HStack(spacing: 5) {
+                    Text(task.taskDate.map(GMDate.displayDate) ?? "Senza data")
+                    if let client = task.client { Text("· \(client.fullName)").foregroundStyle(GMColors.brand) }
+                }
+                .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            GMBadge(text: task.normalizedPriority.label, tint: priorityColor)
+        }
+        .padding(.vertical, 5)
+    }
+
+    private var priorityColor: Color {
+        switch task.normalizedPriority {
+        case .high: GMColors.brand
+        case .normal: GMColors.warning
+        case .low: GMColors.success
+        }
     }
 }
 

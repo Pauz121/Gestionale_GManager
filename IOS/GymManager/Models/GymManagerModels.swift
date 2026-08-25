@@ -492,6 +492,12 @@ struct WorkoutTree: Sendable {
     let days: [WorkoutDayDetail]
 }
 
+struct AppointmentWorkoutContext: Sendable {
+    let client: Client
+    let tree: WorkoutTree
+    let workoutDayID: UUID?
+}
+
 struct NutritionPlan: Codable, Identifiable, Sendable {
     let id: UUID
     let clientID: UUID?
@@ -770,6 +776,7 @@ struct AdminDashboardData: Codable, Sendable {
 
 struct TrainerHomeSnapshot: Sendable {
     let activeClients: Int
+    let clients: [Client]
     let appointmentsToday: [Appointment]
     let openTasks: [AgendaTask]
     let subscriptions: [ClientSubscription]

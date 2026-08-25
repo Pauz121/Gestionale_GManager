@@ -176,6 +176,7 @@ final class GymManagerRepository: ObservableObject {
         let (clients, appointments, tasks, subscriptions) = try await (clientRows, appointmentRows, taskRows, subscriptionRows)
         return TrainerHomeSnapshot(
             activeClients: clients.filter { $0.status == .active }.count,
+            clients: clients,
             appointmentsToday: appointments,
             openTasks: tasks.filter { !$0.isCompleted }.prefix(5).map { $0 },
             subscriptions: subscriptions
@@ -189,6 +190,16 @@ final class GymManagerRepository: ObservableObject {
             .eq("client_id", value: clientID.uuidString)
             .order("created_at", ascending: false)
             .limit(60)
+            .execute()
+            .value
+    }
+
+    func workoutPlan(id: UUID) async throws -> WorkoutPlan {
+        try await client
+            .from("workout_plans")
+            .select()
+            .eq("id", value: id.uuidString)
+            .single()
             .execute()
             .value
     }
@@ -212,6 +223,43 @@ final class GymManagerRepository: ObservableObject {
         return WorkoutTree(
             plan: plan,
             days: days.map { day in WorkoutDayDetail(day: day, exercises: exercises.filter { $0.workoutDayID == day.id }) }
+        )
+    }
+
+    func appointmentWorkoutContext(_ appointment: Appointment) async throws -> AppointmentWorkoutContext {
+        guard let planID = appointment.workoutPlanID else {
+            throw AppError.validation("Questo appuntamento non è collegato a una scheda di allenamento.")
+        }
+
+        async let clientRow = client(id: appointment.clientID)
+        async let planRow = workoutPlan(id: planID)
+        let (resolvedClient, resolvedPlan) = try await (clientRow, planRow)
+        let tree = try await workoutTree(plan: resolvedPlan)
+
+        let titleSession = appointment.title
+            .replacingOccurrences(of: "Allenamento —", with: "")
+            .replacingOccurrences(of: "Allenamento -", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let titleDayID = tree.days.first {
+            $0.day.name.compare(titleSession, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
+        }?.id
+
+        var slotDayID: UUID?
+        if let slotID = appointment.workoutScheduleSlotID {
+            let slot: WorkoutScheduleSlotReference? = try? await client
+                .from("workout_schedule_slots")
+                .select("workout_day_id")
+                .eq("id", value: slotID.uuidString)
+                .single()
+                .execute()
+                .value
+            slotDayID = slot?.workoutDayID
+        }
+
+        return AppointmentWorkoutContext(
+            client: resolvedClient,
+            tree: tree,
+            workoutDayID: titleDayID ?? slotDayID
         )
     }
 
@@ -409,6 +457,11 @@ final class GymManagerRepository: ObservableObject {
         let rightDate = "\(rhs.taskDate ?? "9999-12-31") \(rhs.taskTime ?? "23:59")"
         return leftDate == rightDate ? lhs.createdAt < rhs.createdAt : leftDate < rightDate
     }
+}
+
+private struct WorkoutScheduleSlotReference: Decodable, Sendable {
+    let workoutDayID: UUID
+    enum CodingKeys: String, CodingKey { case workoutDayID = "workout_day_id" }
 }
 
 private struct HeartbeatResponse: Decodable, Sendable {

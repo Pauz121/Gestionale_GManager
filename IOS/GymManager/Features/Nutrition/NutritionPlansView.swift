@@ -7,7 +7,8 @@ final class NutritionPlansViewModel: ObservableObject {
     @Published var error: String?
 
     func load(clientID: UUID) async {
-        isLoading = true; error = nil; defer { isLoading = false }
+        isLoading = true; error = nil
+        defer { isLoading = false }
         do { plans = try await GymManagerRepository.shared.nutritionPlans(clientID: clientID) }
         catch { self.error = AppError.userFacing(error, fallback: "Impossibile caricare i piani alimentari.").localizedDescription }
     }
@@ -16,41 +17,84 @@ final class NutritionPlansViewModel: ObservableObject {
 struct NutritionPlansView: View {
     let client: Client
     @StateObject private var model = NutritionPlansViewModel()
+    @State private var bucket: ClientPlanBucket = .active
+    @State private var selectedPlanID: UUID?
+
+    private var visiblePlans: [NutritionPlan] { model.plans.filter { bucket.includes(status: $0.status) } }
+    private var selectedPlan: NutritionPlan? { visiblePlans.first { $0.id == selectedPlanID } ?? visiblePlans.first }
 
     var body: some View {
-        List {
-            if model.isLoading && model.plans.isEmpty { GMLoadingView() }
-            else if let error = model.error { GMErrorView(message: error) { Task { await model.load(clientID: client.id) } } }
-            else if model.plans.isEmpty { GMEmptyState(symbol: "fork.knife", title: "Nessun piano", message: "I piani vengono creati dal gestionale Desktop.") }
-            else {
-                planSection("Piano attivo", rows: model.plans.filter { $0.status == "active" })
-                planSection("Bozze", rows: model.plans.filter { $0.status == "draft" })
-                planSection("Storico", rows: model.plans.filter { $0.status != "active" && $0.status != "draft" })
+        VStack(spacing: 0) {
+            Picker("Archivio nutrizione", selection: $bucket) {
+                ForEach(ClientPlanBucket.allCases) { item in
+                    Text("\(item.rawValue) \(count(for: item))").tag(item)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, GMSpacing.large)
+            .padding(.vertical, GMSpacing.medium)
+
+            Group {
+                if model.isLoading && model.plans.isEmpty { GMLoadingView() }
+                else if let error = model.error, model.plans.isEmpty { GMErrorView(message: error) { reload() } }
+                else if let plan = selectedPlan {
+                    ScrollView {
+                        VStack(spacing: GMSpacing.large) {
+                            if visiblePlans.count > 1 { planSelector }
+                            NutritionDocumentLoader(plan: plan).id(plan.id)
+                        }
+                        .padding(.horizontal, GMSpacing.medium)
+                        .padding(.bottom, GMSpacing.xLarge)
+                    }
+                    .refreshable { await model.load(clientID: client.id) }
+                } else {
+                    GMEmptyState(
+                        symbol: bucket == .active ? "fork.knife" : "archivebox",
+                        title: emptyTitle,
+                        message: "I piani vengono creati e assegnati dal gestionale Desktop."
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
         }
-        .gmPageBackground()
-        .refreshable { await model.load(clientID: client.id) }
-        .task { await model.load(clientID: client.id) }
+        .background(GMColors.canvas)
+        .task { if model.plans.isEmpty { await model.load(clientID: client.id) } }
+        .onChange(of: bucket) { _, _ in selectedPlanID = visiblePlans.first?.id }
+        .onChange(of: model.plans.map(\.id)) { _, _ in ensureSelection() }
     }
 
-    @ViewBuilder
-    private func planSection(_ title: String, rows: [NutritionPlan]) -> some View {
-        if !rows.isEmpty {
-            Section(title) {
-                ForEach(rows) { plan in
-                    NavigationLink { NutritionDetailView(plan: plan) } label: {
-                        VStack(alignment: .leading, spacing: 5) {
-                            HStack { Text(plan.name).font(.headline); Spacer(); GMBadge(text: plan.status, tint: plan.status == "active" ? GMColors.success : GMColors.warning) }
-                            Text(modeLabel(plan.scheduleMode)).font(.subheadline).foregroundStyle(.secondary)
-                            if let notes = plan.notes, !notes.isEmpty { Text(notes).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+    private var planSelector: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: GMSpacing.small) {
+                ForEach(visiblePlans) { plan in
+                    Button { selectedPlanID = plan.id } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(plan.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                            Text(modeLabel(plan.scheduleMode)).font(.caption2).foregroundStyle(.secondary)
                         }
-                        .padding(.vertical, 4)
+                        .padding(.horizontal, 12).padding(.vertical, 9)
+                        .background(plan.id == selectedPlan?.id ? GMColors.brand.opacity(0.10) : Color(uiColor: .systemBackground))
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .overlay { RoundedRectangle(cornerRadius: 12).stroke(plan.id == selectedPlan?.id ? GMColors.brand : GMColors.line) }
                     }
+                    .buttonStyle(.plain)
                 }
             }
         }
     }
 
+    private var emptyTitle: String {
+        switch bucket {
+        case .active: "Nessun piano attivo"
+        case .drafts: "Nessuna bozza"
+        case .history: "Storico vuoto"
+        }
+    }
+
+    private func count(for item: ClientPlanBucket) -> Int { model.plans.filter { item.includes(status: $0.status) }.count }
+    private func ensureSelection() {
+        if !visiblePlans.contains(where: { $0.id == selectedPlanID }) { selectedPlanID = visiblePlans.first?.id }
+    }
     private func modeLabel(_ mode: String) -> String {
         switch mode.lowercased() {
         case "on_off", "on/off": "Giorni ON/OFF"
@@ -60,70 +104,93 @@ struct NutritionPlansView: View {
         default: "Standard"
         }
     }
+    private func reload() { Task { await model.load(clientID: client.id) } }
 }
 
 @MainActor
-private final class NutritionDetailViewModel: ObservableObject {
+private final class NutritionDocumentViewModel: ObservableObject {
     @Published var tree: NutritionTree?
     @Published var isLoading = false
     @Published var error: String?
+
     func load(plan: NutritionPlan) async {
-        isLoading = true; error = nil; defer { isLoading = false }
+        isLoading = true; error = nil
+        defer { isLoading = false }
         do { tree = try await GymManagerRepository.shared.nutritionTree(plan: plan) }
         catch { self.error = AppError.userFacing(error, fallback: "Impossibile aprire il piano alimentare.").localizedDescription }
     }
 }
 
-private struct NutritionDetailView: View {
+private struct NutritionDocumentLoader: View {
     let plan: NutritionPlan
-    @StateObject private var model = NutritionDetailViewModel()
-    @State private var selectedDayID: UUID?
+    @StateObject private var model = NutritionDocumentViewModel()
 
     var body: some View {
-        ScrollView {
-            GMAsyncContent(value: model.tree, isLoading: model.isLoading, error: model.error) {
-                Task { await model.load(plan: plan) }
-            } content: { tree in
-                VStack(spacing: GMSpacing.large) {
-                    GMCard {
-                        Text(tree.plan.name).font(GMTypography.sectionTitle)
-                        if let notes = tree.plan.notes, !notes.isEmpty { Text(notes).foregroundStyle(.secondary).padding(.top, 5) }
-                        macroGrid(tree.plan)
-                    }
-                    if let strategy = tree.strategy { strategyCard(strategy) }
-                    if !tree.days.isEmpty {
-                        Picker("Giorno", selection: Binding(get: { selectedDayID ?? tree.days.first?.id }, set: { selectedDayID = $0 })) {
-                            ForEach(tree.days) { Text($0.day.name).tag($0.id as UUID?) }
-                        }
-                        .pickerStyle(.menu)
-                        .padding(.horizontal)
-                        if let day = tree.days.first(where: { $0.id == (selectedDayID ?? tree.days.first?.id) }) {
-                            dayContent(day)
-                        }
-                    }
-                }
-                .padding(GMSpacing.large)
-            } empty: {
-                GMEmptyState(symbol: "fork.knife", title: "Piano vuoto", message: "Non sono presenti giornate.")
-            }
+        GMAsyncContent(value: model.tree, isLoading: model.isLoading, error: model.error) {
+            Task { await model.load(plan: plan) }
+        } content: { tree in
+            NutritionDocumentView(tree: tree)
+        } empty: {
+            GMEmptyState(symbol: "fork.knife", title: "Piano vuoto", message: "Non sono presenti giornate.")
         }
-        .background(GMColors.canvas)
-        .navigationTitle("Piano alimentare")
-        .navigationBarTitleDisplayMode(.inline)
         .task { await model.load(plan: plan) }
     }
+}
 
-    private func macroGrid(_ plan: NutritionPlan) -> some View {
-        let kcal = plan.calculatedTargetKcal ?? plan.targetKcal
-        return VStack(alignment: .leading, spacing: GMSpacing.small) {
-            Divider().padding(.vertical, 4)
+private struct NutritionDocumentView: View {
+    let tree: NutritionTree
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: GMSpacing.large) {
+            documentHeader
+            if let notes = tree.plan.notes, !notes.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("NOTE DEL TRAINER").font(.caption2.bold()).foregroundStyle(GMColors.brand)
+                    Text(notes).font(.subheadline)
+                }
+                .padding(GMSpacing.medium).frame(maxWidth: .infinity, alignment: .leading)
+                .background(GMColors.canvas).clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+            if let strategy = tree.strategy { NutritionStrategyDocument(strategy: strategy) }
+            if tree.days.isEmpty {
+                GMEmptyState(symbol: "fork.knife", title: "Piano vuoto", message: "Non sono presenti giornate.")
+            } else {
+                ForEach(tree.days) { NutritionDayDocument(day: $0) }
+            }
+        }
+        .padding(GMSpacing.large)
+        .background(Color(uiColor: .systemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: GMRadius.card))
+        .shadow(color: Color.black.opacity(0.07), radius: 14, y: 6)
+    }
+
+    private var documentHeader: some View {
+        VStack(alignment: .leading, spacing: GMSpacing.medium) {
+            HStack(spacing: GMSpacing.small) {
+                Image("GymManagerLogo").resizable().scaledToFit().frame(width: 42, height: 42)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("GYMMANAGER").font(.caption.bold())
+                    Text("PIANO ALIMENTARE").font(.caption2).foregroundStyle(GMColors.brand)
+                }
+                Spacer()
+                GMBadge(text: tree.plan.status.uppercased(), tint: tree.plan.status == "active" ? GMColors.success : GMColors.warning)
+            }
+            Rectangle().fill(GMColors.brand).frame(height: 2)
+            Text(tree.plan.name).font(.title2.bold())
+            macroGrid
+        }
+    }
+
+    private var macroGrid: some View {
+        let kcal = tree.plan.calculatedTargetKcal ?? tree.plan.targetKcal
+        return VStack(spacing: GMSpacing.small) {
             HStack {
                 macro("Kcal", kcal.map { $0.formatted(.number.precision(.fractionLength(0))) } ?? "—", GMColors.brand)
-                macro("Proteine", plan.targetProteinG.map { GMFormat.quantity($0, unit: "g") } ?? "—", GMColors.brand)
+                macro("Proteine", tree.plan.targetProteinG.map { GMFormat.quantity($0, unit: "g") } ?? "—", GMColors.brand)
             }
             HStack {
-                macro("Carboidrati", plan.targetCarbohydratesG.map { GMFormat.quantity($0, unit: "g") } ?? "—", GMColors.warning)
-                macro("Grassi", plan.targetFatG.map { GMFormat.quantity($0, unit: "g") } ?? "—", GMColors.ink)
+                macro("Carboidrati", tree.plan.targetCarbohydratesG.map { GMFormat.quantity($0, unit: "g") } ?? "—", GMColors.warning)
+                macro("Grassi", tree.plan.targetFatG.map { GMFormat.quantity($0, unit: "g") } ?? "—", GMColors.ink)
             }
         }
     }
@@ -136,32 +203,29 @@ private struct NutritionDetailView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(GMSpacing.small).background(tint.opacity(0.07)).clipShape(RoundedRectangle(cornerRadius: 10))
     }
+}
 
-    private func strategyCard(_ strategy: NutritionStrategy) -> some View {
-        GMCard {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("STRATEGIA").font(.caption2.bold()).foregroundStyle(GMColors.brand)
-                    Text(strategyLabel(strategy.strategyMode)).font(GMTypography.cardTitle)
-                }
-                Spacer()
-                GMBadge(text: strategy.strategyMode, tint: GMColors.info)
-            }
+private struct NutritionStrategyDocument: View {
+    let strategy: NutritionStrategy
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text("STRATEGIA").font(.caption2.bold()).foregroundStyle(GMColors.brand)
+            Text(label).font(.headline)
             if strategy.strategyMode == "on_off" {
-                Divider().padding(.vertical, 6)
                 Text("ON · P \(amount(strategy.onProteinG)) · C \(amount(strategy.onCarbohydratesG)) · G \(amount(strategy.onFatG))")
                 Text("OFF · P \(amount(strategy.offProteinG)) · C \(amount(strategy.offCarbohydratesG)) · G \(amount(strategy.offFatG))")
             } else if strategy.strategyMode != "standard" {
-                Divider().padding(.vertical, 6)
                 Text("Aggiornamento ogni \(strategy.intervalDays) giorni per \(strategy.durationDays) giorni.")
-                if strategy.carbohydrateStepG > 0 { Text("Passo carboidrati: \(GMFormat.quantity(strategy.carbohydrateStepG, unit: "g"))") }
-                if strategy.fatStepG > 0 { Text("Passo grassi: \(GMFormat.quantity(strategy.fatStepG, unit: "g"))") }
             }
         }
+        .font(.subheadline)
+        .padding(GMSpacing.medium).frame(maxWidth: .infinity, alignment: .leading)
+        .background(GMColors.brand.opacity(0.05)).clipShape(RoundedRectangle(cornerRadius: 10))
     }
 
-    private func strategyLabel(_ mode: String) -> String {
-        switch mode {
+    private var label: String {
+        switch strategy.strategyMode {
         case "on_off": "Giorni ON/OFF"
         case "reverse": "Reverse"
         case "carb_to_fat": "Shift carboidrati → grassi"
@@ -169,43 +233,57 @@ private struct NutritionDetailView: View {
         default: "Standard"
         }
     }
-
     private func amount(_ value: Double?) -> String { value.map { GMFormat.quantity($0, unit: "g") } ?? "—" }
+}
 
-    private func dayContent(_ detail: NutritionDayDetail) -> some View {
-        VStack(spacing: GMSpacing.large) {
-            GMCard {
-                HStack {
-                    VStack(alignment: .leading) { Text(detail.day.name).font(GMTypography.sectionTitle); if let notes = detail.day.notes { Text(notes).foregroundStyle(.secondary) } }
-                    Spacer()
-                    if detail.day.dayType.lowercased() == "on" || detail.day.dayType.lowercased() == "off" {
-                        GMBadge(text: detail.day.dayType, tint: detail.day.dayType.lowercased() == "on" ? GMColors.success : GMColors.info)
-                    }
+private struct NutritionDayDocument: View {
+    let day: NutritionDayDetail
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("GIORNO \(day.day.dayNumber)").font(.caption2.bold()).foregroundStyle(GMColors.brand)
+                    Text(day.day.name).font(GMTypography.sectionTitle)
+                    if let notes = day.day.notes, !notes.isEmpty { Text(notes).font(.caption).foregroundStyle(.secondary) }
+                }
+                Spacer()
+                if ["on", "off"].contains(day.day.dayType.lowercased()) {
+                    GMBadge(text: day.day.dayType.uppercased(), tint: day.day.dayType.lowercased() == "on" ? GMColors.success : GMColors.info)
                 }
             }
-            ForEach(detail.meals) { meal in
-                GMCard {
-                    Text(meal.meal.name).font(GMTypography.cardTitle)
-                    if let notes = meal.meal.notes, !notes.isEmpty { Text(notes).font(.caption).foregroundStyle(.secondary) }
-                    Divider().padding(.vertical, 5)
-                    if meal.items.isEmpty { Text("Nessun alimento").foregroundStyle(.secondary) }
-                    ForEach(meal.items) { item in
-                        VStack(alignment: .leading, spacing: 5) {
-                            HStack { Text(item.foodName).font(.subheadline.weight(.semibold)); Spacer(); Text(GMFormat.quantity(item.quantity, unit: item.unit)).font(.subheadline) }
-                            HStack(spacing: GMSpacing.small) {
-                                Text("\(item.caloriesKcal?.formatted(.number.precision(.fractionLength(0))) ?? "—") kcal")
-                                Text("P \(item.proteinG?.formatted(.number.precision(.fractionLength(0...1))) ?? "—")")
-                                Text("C \(item.carbohydratesG?.formatted(.number.precision(.fractionLength(0...1))) ?? "—")")
-                                Text("G \(item.fatG?.formatted(.number.precision(.fractionLength(0...1))) ?? "—")")
+            .padding(GMSpacing.medium).background(GMColors.brand.opacity(0.055))
+
+            if day.meals.isEmpty {
+                Text("Nessun pasto").foregroundStyle(.secondary).padding(GMSpacing.medium)
+            } else {
+                ForEach(day.meals) { meal in
+                    VStack(alignment: .leading, spacing: GMSpacing.small) {
+                        Text(meal.meal.name.uppercased()).font(.caption.bold()).foregroundStyle(GMColors.brand)
+                        if let notes = meal.meal.notes, !notes.isEmpty { Text(notes).font(.caption).foregroundStyle(.secondary) }
+                        if meal.items.isEmpty { Text("Nessun alimento").font(.subheadline).foregroundStyle(.secondary) }
+                        ForEach(meal.items) { item in
+                            HStack(alignment: .top) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.foodName).font(.subheadline.weight(.semibold))
+                                    Text("\(item.caloriesKcal?.formatted(.number.precision(.fractionLength(0))) ?? "—") kcal · P \(macro(item.proteinG)) · C \(macro(item.carbohydratesG)) · G \(macro(item.fatG))")
+                                        .font(.caption2).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Text(GMFormat.quantity(item.quantity, unit: item.unit)).font(.subheadline)
                             }
-                            .font(.caption).foregroundStyle(.secondary)
-                            if let notes = item.notes, !notes.isEmpty { Text(notes).font(.caption).foregroundStyle(.secondary) }
                         }
-                        .padding(.vertical, 6)
-                        if item.id != meal.items.last?.id { Divider() }
                     }
+                    .padding(GMSpacing.medium)
+                    if meal.id != day.meals.last?.id { Divider() }
                 }
             }
         }
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay { RoundedRectangle(cornerRadius: 12).stroke(GMColors.line) }
+    }
+
+    private func macro(_ value: Double?) -> String {
+        value.map { $0.formatted(.number.precision(.fractionLength(0...1))) } ?? "—"
     }
 }

@@ -177,7 +177,7 @@ struct AgendaView: View {
     private func reload() { Task { await model.prepare(userID: user.id) } }
 }
 
-private struct AgendaFormSheet: View {
+struct AgendaFormSheet: View {
     @Environment(\.dismiss) private var dismiss
     let clients: [Client]
     let existing: AgendaTask?

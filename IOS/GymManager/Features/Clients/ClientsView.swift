@@ -89,7 +89,13 @@ enum ClientArea: String, CaseIterable, Identifiable {
 struct ClientDetailView: View {
     let client: Client
     let user: GMUser
-    @State private var area: ClientArea = .overview
+    @State private var area: ClientArea
+
+    init(client: Client, user: GMUser, initialArea: ClientArea = .overview) {
+        self.client = client
+        self.user = user
+        _area = State(initialValue: initialArea)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -158,34 +164,41 @@ private struct ClientOverviewView: View {
             if model.isLoading && model.workoutPlans.isEmpty { GMLoadingView() }
             else if let error = model.error { GMErrorView(message: error) { Task { await model.load(clientID: client.id) } } }
             else {
-                VStack(spacing: GMSpacing.large) {
+                VStack(spacing: GMSpacing.medium) {
                     GMCard {
-                        HStack(spacing: GMSpacing.large) {
+                        HStack(spacing: GMSpacing.medium) {
                             ZStack {
-                                Circle().fill(GMColors.brand.opacity(0.10)).frame(width: 62, height: 62)
-                                Text(client.initials).font(.title2.bold()).foregroundStyle(GMColors.brand)
+                                Circle().fill(GMColors.brand.opacity(0.10)).frame(width: 50, height: 50)
+                                Text(client.initials).font(.headline).foregroundStyle(GMColors.brand)
                             }
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(client.fullName).font(.title3.bold())
-                                GMBadge(text: client.status.label, tint: client.status == .active ? GMColors.success : GMColors.warning)
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack {
+                                    Text(client.fullName).font(.headline)
+                                    GMBadge(text: client.status.label, tint: client.status == .active ? GMColors.success : GMColors.warning)
+                                }
                                 Text("Cliente dal \(GMDate.displayDate(client.startedOn))").font(.caption).foregroundStyle(.secondary)
                             }
                         }
-                    }
-                    GMCard {
+
+                        Divider().padding(.vertical, 8)
                         GMSectionHeader(title: "Percorso")
-                        Divider().padding(.vertical, 6)
-                        statusLine("Allenamento attivo", active: model.workoutPlans.contains { $0.status == "active" })
-                        statusLine("Nutrizione attiva", active: model.nutritionPlans.contains { $0.status == "active" })
+                        statusLine("Allenamento", active: model.workoutPlans.contains { $0.status == "active" })
+                        statusLine("Nutrizione", active: model.nutritionPlans.contains { $0.status == "active" })
+
+                        Divider().padding(.vertical, 8)
                         if let subscription = model.subscriptions.first(where: { $0.status == "active" }) {
-                            LabeledContent("Prossimo pagamento", value: GMDate.displayDate(subscription.expiresOn)).padding(.top, 8)
+                            LabeledContent("Prossimo pagamento", value: GMDate.displayDate(subscription.expiresOn))
                         }
                         if let progress = model.progress.first, let weight = progress.weightKg {
-                            LabeledContent("Ultimo peso", value: GMFormat.quantity(weight, unit: "kg")).padding(.top, 8)
+                            LabeledContent("Ultimo peso", value: GMFormat.quantity(weight, unit: "kg")).padding(.top, 7)
                         }
-                    }
-                    if let goals = client.goals, !goals.isEmpty {
-                        GMCard { GMSectionHeader(title: "Obiettivi"); Text(goals).padding(.top, 4) }
+
+                        Divider().padding(.vertical, 8)
+                        GMSectionHeader(title: "Obiettivi")
+                        Text(client.goals.flatMap { $0.isEmpty ? nil : $0 } ?? "Nessun obiettivo inserito")
+                            .font(.subheadline)
+                            .foregroundStyle(client.goals?.isEmpty == false ? Color.primary : Color.secondary)
+                            .padding(.top, 3)
                     }
                 }
                 .padding(GMSpacing.large)

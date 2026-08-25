@@ -43,6 +43,9 @@ struct ClientPhotosView: View {
     @StateObject private var model = ClientPhotosViewModel()
     @State private var showingUpload = false
     @State private var selectedPhoto: ClientPhoto?
+    @State private var compareMode = false
+    @State private var comparisonIDs: [UUID] = []
+    @State private var showingComparison = false
 
     private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
 
@@ -54,8 +57,11 @@ struct ClientPhotosView: View {
             else {
                 LazyVGrid(columns: columns, spacing: GMSpacing.medium) {
                     ForEach(model.photos) { photo in
-                        Button { selectedPhoto = photo } label: {
-                            PhotoThumbnail(photo: photo)
+                        Button {
+                            if compareMode { toggleComparison(photo.id) }
+                            else { selectedPhoto = photo }
+                        } label: {
+                            PhotoThumbnail(photo: photo, isSelected: comparisonIDs.contains(photo.id))
                         }
                         .buttonStyle(.plain)
                     }
@@ -64,10 +70,38 @@ struct ClientPhotosView: View {
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            Button { showingUpload = true } label: { Image(systemName: "camera.fill").font(.title3).frame(width: 56, height: 56) }
-                .buttonStyle(.borderedProminent).buttonBorderShape(.circle).tint(GMColors.brand)
+            if !compareMode {
+                VStack(spacing: GMSpacing.small) {
+                    Button { compareMode = true; comparisonIDs.removeAll() } label: {
+                        Image(systemName: "rectangle.split.2x1.fill").font(.title3).frame(width: 52, height: 52)
+                    }
+                    .buttonStyle(.borderedProminent).buttonBorderShape(.circle).tint(GMColors.ink)
+                    .disabled(model.photos.count < 2)
+                    .accessibilityLabel("Confronta due foto")
+
+                    Button { showingUpload = true } label: {
+                        Image(systemName: "camera.fill").font(.title3).frame(width: 56, height: 56)
+                    }
+                    .buttonStyle(.borderedProminent).buttonBorderShape(.circle).tint(GMColors.brand)
+                    .accessibilityLabel("Aggiungi foto")
+                }
                 .padding(GMSpacing.xLarge)
-                .accessibilityLabel("Aggiungi foto")
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if compareMode {
+                HStack {
+                    Button("Annulla") { compareMode = false; comparisonIDs.removeAll() }
+                    Spacer()
+                    Text("\(comparisonIDs.count) di 2").font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Button("Confronta") { showingComparison = true }
+                        .buttonStyle(.borderedProminent).tint(GMColors.brand)
+                        .disabled(comparisonIDs.count != 2)
+                }
+                .padding(.horizontal, GMSpacing.large).padding(.vertical, GMSpacing.small)
+                .background(.regularMaterial)
+            }
         }
         .refreshable { await model.load(clientID: client.id, userID: user.id) }
         .task { await model.load(clientID: client.id, userID: user.id) }
@@ -78,13 +112,22 @@ struct ClientPhotosView: View {
             }
         }
         .fullScreenCover(item: $selectedPhoto) { photo in PhotoDetailView(photo: photo) }
+        .fullScreenCover(isPresented: $showingComparison) {
+            PhotoComparisonView(photos: model.photos.filter { comparisonIDs.contains($0.id) })
+        }
     }
 
     private func reload() { Task { await model.load(clientID: client.id, userID: user.id) } }
+
+    private func toggleComparison(_ id: UUID) {
+        if let index = comparisonIDs.firstIndex(of: id) { comparisonIDs.remove(at: index) }
+        else if comparisonIDs.count < 2 { comparisonIDs.append(id) }
+    }
 }
 
 private struct PhotoThumbnail: View {
     let photo: ClientPhoto
+    let isSelected: Bool
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             AsyncImage(url: photo.signedURL) { phase in
@@ -101,7 +144,51 @@ private struct PhotoThumbnail: View {
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding(10).background(Color(uiColor: .systemBackground)).clipShape(RoundedRectangle(cornerRadius: GMRadius.card))
-        .overlay { RoundedRectangle(cornerRadius: GMRadius.card).stroke(GMColors.line) }
+        .overlay { RoundedRectangle(cornerRadius: GMRadius.card).stroke(isSelected ? GMColors.brand : GMColors.line, lineWidth: isSelected ? 3 : 1) }
+        .overlay(alignment: .topTrailing) {
+            if isSelected {
+                Image(systemName: "checkmark.circle.fill").font(.title2).foregroundStyle(GMColors.brand)
+                    .background(Circle().fill(.white)).padding(7)
+            }
+        }
+    }
+}
+
+private struct PhotoComparisonView: View {
+    @Environment(\.dismiss) private var dismiss
+    let photos: [ClientPhoto]
+
+    var body: some View {
+        NavigationStack {
+            GeometryReader { proxy in
+                HStack(spacing: 2) {
+                    ForEach(photos.prefix(2)) { photo in
+                        VStack(spacing: 0) {
+                            AsyncImage(url: photo.signedURL) { phase in
+                                switch phase {
+                                case .success(let image): image.resizable().scaledToFit()
+                                case .failure: ContentUnavailableView("Foto non disponibile", systemImage: "photo.badge.exclamationmark")
+                                default: ProgressView()
+                                }
+                            }
+                            .frame(width: (proxy.size.width - 2) / 2)
+                            .frame(maxHeight: .infinity)
+                            .background(Color.black)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(photo.title).font(.caption.weight(.semibold)).lineLimit(1)
+                                Text(GMDate.displayDate(photo.takenOn)).font(.caption2).foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(8)
+                            .background(Color(uiColor: .systemBackground))
+                        }
+                    }
+                }
+                .background(Color.black)
+            }
+            .navigationTitle("Confronto foto")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Chiudi") { dismiss() } } }
+        }
     }
 }
 

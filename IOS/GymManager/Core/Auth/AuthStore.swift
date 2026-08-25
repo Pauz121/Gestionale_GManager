@@ -20,6 +20,8 @@ final class AuthStore: ObservableObject {
     private let repository: GymManagerRepository
     private var listenerTask: Task<Void, Never>?
     private var presenceTask: Task<Void, Never>?
+    private let backgroundDateKey = "gymmanager.auth.lastBackgroundDate"
+    private let backgroundGracePeriod: TimeInterval = 5 * 60
 
     init(
         auth: AuthClient = SupabaseProvider.client.auth,
@@ -47,6 +49,18 @@ final class AuthStore: ObservableObject {
         }
     }
 
+    func prepareForLaunch() async {
+        await expireBackgroundSessionIfNeeded()
+    }
+
+    func markApplicationBackgrounded() {
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: backgroundDateKey)
+    }
+
+    func applicationBecameActive() async {
+        await expireBackgroundSessionIfNeeded()
+    }
+
     func restoreSession() async {
         state = .loading
         do {
@@ -69,6 +83,7 @@ final class AuthStore: ObservableObject {
         defer { isSubmitting = false }
         do {
             let response = try await auth.signIn(email: email, password: password)
+            UserDefaults.standard.removeObject(forKey: backgroundDateKey)
             await resolve(userID: response.user.id)
         } catch {
             loginError = "Credenziali non valide oppure servizio non raggiungibile."
@@ -79,14 +94,23 @@ final class AuthStore: ObservableObject {
         presenceTask?.cancel()
         presenceTask = nil
         do {
-            try await auth.signOut()
+            try await auth.signOut(scope: .local)
         } catch {
             #if DEBUG
             print("Logout locale dopo errore remoto: \(error.localizedDescription)")
             #endif
         }
         repository.clearSessionCache()
+        UserDefaults.standard.removeObject(forKey: backgroundDateKey)
         state = .signedOut
+    }
+
+    private func expireBackgroundSessionIfNeeded() async {
+        let defaults = UserDefaults.standard
+        guard let timestamp = defaults.object(forKey: backgroundDateKey) as? Double else { return }
+        defaults.removeObject(forKey: backgroundDateKey)
+        guard Date().timeIntervalSince1970 - timestamp >= backgroundGracePeriod else { return }
+        await signOut()
     }
 
     private func resolve(userID: UUID) async {

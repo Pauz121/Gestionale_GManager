@@ -198,13 +198,22 @@ struct CalendarView: View {
         }
     }
 
+    @ViewBuilder
     private func appointmentLink(_ appointment: Appointment) -> some View {
-        NavigationLink {
-            AppointmentDetailView(appointment: appointment, clients: model.clients, model: model) {
-                await model.prepare(userID: user.id, date: selectedDate, mode: mode)
+        if appointment.appointmentType == .training, appointment.workoutPlanID != nil {
+            NavigationLink {
+                AppointmentWorkoutFlowView(appointment: appointment, user: user)
+            } label: {
+                AppointmentRow(appointment: appointment)
             }
-        } label: {
-            AppointmentRow(appointment: appointment)
+        } else {
+            NavigationLink {
+                AppointmentDetailView(appointment: appointment, clients: model.clients, model: model) {
+                    await model.prepare(userID: user.id, date: selectedDate, mode: mode)
+                }
+            } label: {
+                AppointmentRow(appointment: appointment)
+            }
         }
     }
 
