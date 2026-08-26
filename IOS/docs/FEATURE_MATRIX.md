@@ -12,8 +12,9 @@
 | Cliente opzionale su task | sì | sì | no |
 | Lista/dettaglio clienti | sì | sì, propri clienti | solo conteggi |
 | Crea/modifica cliente | sì | no | no |
-| Visualizza workout | sì | sì, read-only | no |
-| Visualizza progressione/settimane | sì | sì, read-only | no |
+| Visualizza workout | sì | sì | no |
+| Visualizza progressione/settimane | sì | sì, struttura read-only | no |
+| Modifica carico operativo del piano cliente | sì | sì, istanza e settimana corrente | no |
 | Crea/modifica workout | sì | no | no |
 | Visualizza nutrizione | sì | sì, read-only | no |
 | Crea/modifica nutrizione | sì | no | no |

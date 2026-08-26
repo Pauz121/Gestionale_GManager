@@ -22,7 +22,8 @@ Riferimento ricavato dal codice, dalle migration e dalle Edge Functions del prog
 | `trainer_notes` | Agenda (`category = agenda_task`) | CRUD e completamento |
 | `workout_plans` | piani cliente | sola lettura |
 | `workout_days` | sessioni | sola lettura |
-| `workout_plan_exercises` | prescrizioni esercizi | sola lettura |
+| `workout_plan_exercises` | prescrizioni esercizi | lettura; ultimo carico operativo aggiornato soltanto tramite RPC |
+| `client_workout_load_overrides` | versioni del carico per istanza/settimana | lettura propria; scrittura soltanto tramite RPC |
 | `exercises` | nome, descrizione, video e tempo | sola lettura tramite relazione |
 | `workout_progressions` | progressione associata | sola lettura |
 | `workout_progression_weeks` | parametri settimanali | sola lettura |
@@ -66,7 +67,11 @@ Parametri: subscription id, data pagamento, importo in centesimi e note. È l’
 
 Invocata prima della lista nutrizione, come nel service Desktop, per spostare nello storico i piani scaduti con la logica condivisa.
 
-Le RPC di attivazione/riprogrammazione workout non sono chiamate perché i piani sono read-only su iOS.
+### `set_client_workout_exercise_load`
+
+Parametri: UUID dell'istanza `workout_plan_exercises` e nuovo carico. La funzione deriva il Trainer da `auth.uid()`, verifica esercizio/sessione/piano/cliente, calcola la settimana corrente server-side e salva un override versionato. Aggiorna anche il `load_kg` dell'istanza per la compatibilità immediata con il Desktop.
+
+Le RPC di attivazione/riprogrammazione workout non sono chiamate: struttura, programmazione e prescrizione restano read-only su iOS.
 
 ## Storage
 

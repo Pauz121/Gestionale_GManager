@@ -5,6 +5,7 @@ import Supabase
 @MainActor
 final class GymManagerRepository: ObservableObject {
     static let shared = GymManagerRepository()
+    static let maximumExerciseVideoBytes = 50 * 1_024 * 1_024
 
     private let client: SupabaseClient
     private var cachedTrainer: TrainerRow?
@@ -215,7 +216,7 @@ final class GymManagerRepository: ObservableObject {
         guard !days.isEmpty else { return WorkoutTree(plan: plan, days: []) }
         let exercises: [WorkoutExercise] = try await client
             .from("workout_plan_exercises")
-            .select("*, exercise:exercises(name,video_url,description,default_tempo), progression:workout_progressions(name,cadence,workout_progression_weeks(id,week_number,sets_text,repetitions_text,notes))")
+            .select("*, exercise:exercises(id,name,video_url,description,default_tempo), progression:workout_progressions(name,cadence,workout_progression_weeks(id,week_number,sets_text,repetitions_text,notes)), load_overrides:client_workout_load_overrides(id,load_kg,effective_from_week,created_at)")
             .in("workout_day_id", values: days.map { $0.id.uuidString })
             .order("exercise_order", ascending: true)
             .execute()
@@ -261,6 +262,145 @@ final class GymManagerRepository: ObservableObject {
             tree: tree,
             workoutDayID: titleDayID ?? slotDayID
         )
+    }
+
+    func updateWorkoutExerciseLoad(exerciseID: UUID, loadKg: Double) async throws -> WorkoutLoadUpdateResult {
+        let payload = WorkoutLoadUpdatePayload(exerciseID: exerciseID, loadKg: loadKg)
+        return try await client
+            .rpc("set_client_workout_exercise_load", params: payload)
+            .execute()
+            .value
+    }
+
+    func exerciseLibrary(limit: Int = 500) async throws -> [ExerciseLibraryItem] {
+        try await client
+            .from("exercises")
+            .select("id,name,muscle_group,instructions,description,is_system,video_url,work_line:work_lines(name)")
+            .order("name", ascending: true)
+            .limit(limit)
+            .execute()
+            .value
+    }
+
+    func exerciseVideo(exerciseID: UUID) async throws -> ExerciseVideoRecord? {
+        var rows: [ExerciseVideoRecord] = try await client
+            .from("exercise_videos")
+            .select()
+            .eq("exercise_id", value: exerciseID.uuidString)
+            .limit(1)
+            .execute()
+            .value
+        guard !rows.isEmpty else { return nil }
+        if let path = rows[0].storagePath {
+            rows[0].signedURL = try await client.storage
+                .from("exercise-videos")
+                .createSignedURL(path: path, expiresIn: 3_600)
+        }
+        return rows[0]
+    }
+
+    func saveExerciseVideoFile(
+        exerciseID: UUID,
+        trainerID: UUID,
+        data: Data,
+        originalFilename: String,
+        mimeType: String
+    ) async throws -> ExerciseVideoRecord {
+        guard data.count <= Self.maximumExerciseVideoBytes else {
+            throw AppError.storage("Il video supera il limite di 50 MB.")
+        }
+        guard Self.allowedVideoMIMETypes.contains(mimeType), Self.hasISOBMFFSignature(data) else {
+            throw AppError.validation("Il file selezionato non è un video MP4 o MOV valido.")
+        }
+        let fileExtension = mimeType == "video/quicktime" ? "mov" : "mp4"
+        let path = "\(trainerID.uuidString.lowercased())/exercises/\(exerciseID.uuidString.lowercased())/\(UUID().uuidString.lowercased()).\(fileExtension)"
+        let oldVideo = try await exerciseVideo(exerciseID: exerciseID)
+
+        try await client.storage.from("exercise-videos").upload(
+            path,
+            data: data,
+            options: FileOptions(cacheControl: "3600", contentType: mimeType, upsert: false)
+        )
+        do {
+            let payload = ExerciseVideoPayload(
+                trainerID: trainerID,
+                exerciseID: exerciseID,
+                sourceType: "storage",
+                storagePath: path,
+                externalURL: nil,
+                originalFilename: String(originalFilename.prefix(255)),
+                mimeType: mimeType,
+                fileSizeBytes: data.count
+            )
+            try await persistExerciseVideo(payload, existing: oldVideo)
+            if let oldPath = oldVideo?.storagePath, oldPath != path {
+                _ = try? await client.storage.from("exercise-videos").remove(paths: [oldPath])
+            }
+            guard let saved = try await exerciseVideo(exerciseID: exerciseID) else {
+                throw AppError.backend("Il video è stato caricato ma il record non è disponibile.")
+            }
+            return saved
+        } catch {
+            _ = try? await client.storage.from("exercise-videos").remove(paths: [path])
+            throw error
+        }
+    }
+
+    func saveExerciseVideoLink(exerciseID: UUID, trainerID: UUID, rawURL: String) async throws -> ExerciseVideoRecord {
+        guard let url = Self.safeHTTPSURL(rawURL) else {
+            throw AppError.validation("Inserisci un URL HTTPS valido.")
+        }
+        let oldVideo = try await exerciseVideo(exerciseID: exerciseID)
+        let payload = ExerciseVideoPayload(
+            trainerID: trainerID,
+            exerciseID: exerciseID,
+            sourceType: "external",
+            storagePath: nil,
+            externalURL: url.absoluteString,
+            originalFilename: nil,
+            mimeType: nil,
+            fileSizeBytes: nil
+        )
+        try await persistExerciseVideo(payload, existing: oldVideo)
+        if let oldPath = oldVideo?.storagePath {
+            _ = try? await client.storage.from("exercise-videos").remove(paths: [oldPath])
+        }
+        guard let saved = try await exerciseVideo(exerciseID: exerciseID) else {
+            throw AppError.backend("Il link è stato salvato ma il record non è disponibile.")
+        }
+        return saved
+    }
+
+    func deleteExerciseVideo(_ video: ExerciseVideoRecord) async throws {
+        try await client.from("exercise_videos").delete().eq("id", value: video.id.uuidString).execute()
+        if let path = video.storagePath {
+            _ = try? await client.storage.from("exercise-videos").remove(paths: [path])
+        }
+    }
+
+    private func persistExerciseVideo(_ payload: ExerciseVideoPayload, existing: ExerciseVideoRecord?) async throws {
+        if let existing {
+            try await client.from("exercise_videos").update(payload).eq("id", value: existing.id.uuidString).execute()
+        } else {
+            try await client.from("exercise_videos").insert(payload).execute()
+        }
+    }
+
+    private static let allowedVideoMIMETypes: Set<String> = ["video/mp4", "video/quicktime"]
+
+    private static func hasISOBMFFSignature(_ data: Data) -> Bool {
+        guard data.count >= 12 else { return false }
+        return String(data: data.subdata(in: 4..<8), encoding: .ascii) == "ftyp"
+    }
+
+    static func safeHTTPSURL(_ rawValue: String?) -> URL? {
+        guard let rawValue,
+              let components = URLComponents(string: rawValue.trimmingCharacters(in: .whitespacesAndNewlines)),
+              components.scheme?.lowercased() == "https",
+              let host = components.host, !host.isEmpty,
+              components.user == nil, components.password == nil,
+              let url = components.url else { return nil }
+        return url
     }
 
     func nutritionPlans(clientID: UUID) async throws -> [NutritionPlan] {
@@ -448,6 +588,21 @@ final class GymManagerRepository: ObservableObject {
         try await client.functions.invoke("admin-dashboard")
     }
 
+    func createTrainer(_ request: AdminCreateTrainerRequest) async throws -> AdminCreatedTrainer {
+        do {
+            let response: AdminCreateTrainerResponse = try await client.functions.invoke(
+                "admin-create-trainer",
+                options: FunctionInvokeOptions(body: request)
+            )
+            return response.trainer
+        } catch FunctionsError.httpError(_, let data) {
+            if let payload = try? JSONDecoder().decode(EdgeFunctionErrorPayload.self, from: data) {
+                throw AppError.backend(payload.error)
+            }
+            throw AppError.backend("Creazione del Trainer non riuscita.")
+        }
+    }
+
     private static func agendaSort(lhs: AgendaTask, rhs: AgendaTask) -> Bool {
         let rank: [AgendaPriority: Int] = [.high: 0, .normal: 1, .low: 2]
         let left = rank[lhs.normalizedPriority] ?? 1
@@ -467,4 +622,8 @@ private struct WorkoutScheduleSlotReference: Decodable, Sendable {
 private struct HeartbeatResponse: Decodable, Sendable {
     let success: Bool
     let serverTime: String
+}
+
+private struct EdgeFunctionErrorPayload: Decodable, Sendable {
+    let error: String
 }

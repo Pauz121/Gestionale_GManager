@@ -15,4 +15,12 @@ enum GMFormat {
         let minutes = max(0, Int(end.timeIntervalSince(start) / 60))
         return "\(minutes) min"
     }
+
+    static func workoutLoad(from input: String) -> Double? {
+        let normalized = input
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: ".")
+        guard let value = Double(normalized), value.isFinite, (0...10_000).contains(value) else { return nil }
+        return value
+    }
 }

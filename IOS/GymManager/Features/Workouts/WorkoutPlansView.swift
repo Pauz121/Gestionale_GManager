@@ -168,7 +168,14 @@ struct WorkoutDocumentView: View {
             if displayedDays.isEmpty {
                 GMEmptyState(symbol: "dumbbell", title: "Sessione non trovata", message: "Apri il piano completo del cliente per consultare tutte le sessioni.")
             } else {
-                ForEach(displayedDays) { day in WorkoutDayDocumentSection(day: day, week: selectedWeek) }
+                ForEach(displayedDays) { day in
+                    WorkoutDayDocumentSection(
+                        day: day,
+                        week: selectedWeek,
+                        effectiveWeek: tree.plan.effectiveWeek,
+                        allowsLoadEditing: tree.plan.planKind == "client_plan" && tree.plan.status == "active"
+                    )
+                }
             }
         }
         .padding(GMSpacing.large)
@@ -219,6 +226,8 @@ struct WorkoutDocumentView: View {
 private struct WorkoutDayDocumentSection: View {
     let day: WorkoutDayDetail
     let week: Int
+    let effectiveWeek: Int
+    let allowsLoadEditing: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -235,7 +244,13 @@ private struct WorkoutDayDocumentSection: View {
                 Text("Nessun esercizio").foregroundStyle(.secondary).padding(GMSpacing.medium)
             } else {
                 ForEach(day.exercises) { exercise in
-                    WorkoutExerciseView(exercise: exercise, week: week).padding(GMSpacing.medium)
+                    WorkoutExerciseView(
+                        exercise: exercise,
+                        week: week,
+                        effectiveWeek: effectiveWeek,
+                        allowsLoadEditing: allowsLoadEditing
+                    )
+                    .padding(GMSpacing.medium)
                     if exercise.id != day.exercises.last?.id { Divider() }
                 }
             }
@@ -248,44 +263,263 @@ private struct WorkoutDayDocumentSection: View {
 private struct WorkoutExerciseView: View {
     let exercise: WorkoutExercise
     let week: Int
+    let effectiveWeek: Int
+    let allowsLoadEditing: Bool
+
+    @State private var isPresentingLoadEditor = false
+    @State private var optimisticLoad: Double?
+    @State private var optimisticWeek: Int?
+    @State private var isUpdatingLoad = false
+    @State private var loadUpdateCount = 0
+
     private var progressionWeek: ProgressionWeek? { exercise.progression?.weeks?.first { $0.weekNumber == week } }
 
+    private var prescription: String {
+        let sets = progressionWeek?.setsText ?? exercise.sets.map(String.init) ?? "—"
+        let repetitions = progressionWeek?.repetitionsText ?? exercise.repetitions ?? "—"
+        let normalizedRepetitions = repetitions
+            .replacingOccurrences(of: " x ", with: " × ")
+            .replacingOccurrences(of: " - ", with: " – ")
+        if progressionWeek != nil, normalizedRepetitions.contains("×") {
+            return normalizedRepetitions
+        }
+        return "\(sets) × \(normalizedRepetitions)"
+    }
+
+    private var displayedLoad: Double? {
+        let storedOverride = exercise.loadOverrides?
+            .filter { $0.effectiveFromWeek <= week }
+            .max { $0.effectiveFromWeek < $1.effectiveFromWeek }
+        if let optimisticLoad, let optimisticWeek, optimisticWeek <= week,
+           optimisticWeek >= (storedOverride?.effectiveFromWeek ?? 0) {
+            return optimisticLoad
+        }
+        return storedOverride?.loadKg ?? exercise.loadKg
+    }
+
+    private var canEditLoad: Bool {
+        allowsLoadEditing && week == effectiveWeek && exercise.loadKg != nil
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: GMSpacing.small) {
+        VStack(alignment: .leading, spacing: GMSpacing.medium) {
             HStack(alignment: .top) {
                 Text(exercise.exercise?.name ?? "Esercizio").font(.headline)
                 Spacer()
                 if exercise.methodMode == "progression" { GMBadge(text: "Progressione", tint: GMColors.brand) }
             }
+
             if let progression = exercise.progression {
                 Text(progression.name).font(.subheadline.weight(.semibold)).foregroundStyle(GMColors.brand)
-                if let current = progressionWeek {
-                    HStack { parameter("Serie", current.setsText ?? "—"); parameter("Ripetizioni", current.repetitionsText ?? "—") }
-                    if let notes = current.notes, !notes.isEmpty { Text(notes).font(.caption).foregroundStyle(.secondary) }
-                }
-                if let cadence = progression.cadence, !cadence.isEmpty { LabeledContent("Cadenza", value: cadence).font(.caption) }
-            } else {
-                HStack { parameter("Serie", exercise.sets.map(String.init) ?? "—"); parameter("Ripetizioni", exercise.repetitions ?? "—") }
             }
-            HStack {
-                parameter("Recupero", exercise.restSeconds.map { "\($0) sec" } ?? "—")
-                parameter("RIR", exercise.rir.map { $0.formatted(.number.precision(.fractionLength(0...1))) } ?? "—")
-                parameter("Carico", exercise.loadKg.map { GMFormat.quantity($0, unit: "kg") } ?? "—")
+
+            Text(prescription)
+                .font(.system(size: 28, weight: .bold, design: .rounded))
+                .foregroundStyle(GMColors.ink)
+                .minimumScaleFactor(0.72)
+                .lineLimit(2)
+                .accessibilityLabel("\(prescription) serie per ripetizioni")
+
+            HStack(spacing: GMSpacing.small) {
+                if let rest = exercise.restSeconds {
+                    secondaryMetric(symbol: "timer", text: "\(rest)\" recupero")
+                }
+                if let rir = exercise.rir {
+                    secondaryMetric(
+                        symbol: "gauge.with.dots.needle.50percent",
+                        text: "RIR \(rir.formatted(.number.precision(.fractionLength(0...1))))"
+                    )
+                }
+            }
+
+            loadSection
+
+            if let current = progressionWeek, let notes = current.notes, !notes.isEmpty {
+                Text(notes).font(.caption).foregroundStyle(.secondary)
+            }
+            if let progression = exercise.progression {
+                if let cadence = progression.cadence, !cadence.isEmpty { LabeledContent("Cadenza", value: cadence).font(.caption) }
             }
             if let tempo = exercise.tempoOverride ?? exercise.exercise?.defaultTempo, !tempo.isEmpty { LabeledContent("Tempo", value: tempo).font(.caption) }
             if let notes = exercise.notes, !notes.isEmpty { Text(notes).font(.subheadline).foregroundStyle(.secondary) }
-            if let rawURL = exercise.exercise?.videoURL, let url = URL(string: rawURL) {
-                Link(destination: url) { Label("Apri video", systemImage: "play.rectangle.fill") }.font(.subheadline.weight(.semibold))
+            if let libraryExerciseID = exercise.exercise?.id {
+                WorkoutExerciseVideoButton(exerciseID: libraryExerciseID, legacyURL: exercise.exercise?.videoURL)
+            } else if let rawURL = exercise.exercise?.videoURL,
+                      let url = GymManagerRepository.safeHTTPSURL(rawURL) {
+                Link(destination: url) { Label("Guarda video", systemImage: "play.rectangle.fill") }
+                    .font(.subheadline.weight(.semibold))
             }
+        }
+        .sheet(isPresented: $isPresentingLoadEditor) {
+            if let displayedLoad {
+                WorkoutLoadEditorSheet(
+                    exerciseName: exercise.exercise?.name ?? "Esercizio",
+                    currentLoad: displayedLoad
+                ) { newLoad in
+                    try await saveLoad(newLoad)
+                }
+            }
+        }
+        .sensoryFeedback(.success, trigger: loadUpdateCount)
+    }
+
+    private var loadSection: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text(exercise.methodMode == "progression" ? "CARICO OPERATIVO" : "CARICO")
+                    .font(.caption2.bold()).foregroundStyle(.secondary)
+                Spacer()
+                if canEditLoad {
+                    Button("Modifica") { isPresentingLoadEditor = true }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(GMColors.brand)
+                }
+            }
+            HStack(spacing: GMSpacing.small) {
+                Text(displayedLoad.map { GMFormat.quantity($0, unit: "kg") } ?? "Non configurato")
+                    .font(.title3.bold()).monospacedDigit()
+                if isUpdatingLoad { ProgressView().controlSize(.small).tint(GMColors.brand) }
+                Spacer()
+                if loadUpdateCount > 0 {
+                    Label("Aggiornato", systemImage: "checkmark.circle.fill")
+                        .font(.caption2.weight(.semibold)).foregroundStyle(GMColors.success)
+                } else if !canEditLoad {
+                    Label(loadLockReason, systemImage: "lock.fill")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(GMSpacing.medium)
+        .background(GMColors.canvas)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private var loadLockReason: String {
+        if exercise.loadKg == nil { return "Non impostato" }
+        if !allowsLoadEditing { return "Sola lettura" }
+        if week != effectiveWeek { return "Settimana storica" }
+        return "Sola lettura"
+    }
+
+    private func secondaryMetric(symbol: String, text: String) -> some View {
+        Label(text, systemImage: symbol)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background(GMColors.canvas)
+            .clipShape(Capsule())
+    }
+
+    @MainActor
+    private func saveLoad(_ newLoad: Double) async throws {
+        let previousLoad = optimisticLoad
+        let previousWeek = optimisticWeek
+        optimisticLoad = newLoad
+        optimisticWeek = effectiveWeek
+        isUpdatingLoad = true
+        defer { isUpdatingLoad = false }
+
+        do {
+            let result = try await GymManagerRepository.shared.updateWorkoutExerciseLoad(
+                exerciseID: exercise.id,
+                loadKg: newLoad
+            )
+            optimisticLoad = result.loadKg
+            optimisticWeek = result.effectiveFromWeek
+            loadUpdateCount += 1
+        } catch {
+            optimisticLoad = previousLoad
+            optimisticWeek = previousWeek
+            throw AppError.userFacing(error, fallback: "Impossibile aggiornare il carico. Riprova.")
+        }
+    }
+}
+
+private struct WorkoutLoadEditorSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let exerciseName: String
+    let currentLoad: Double
+    let onSave: (Double) async throws -> Void
+
+    @State private var input: String
+    @State private var isSaving = false
+    @State private var error: String?
+
+    init(exerciseName: String, currentLoad: Double, onSave: @escaping (Double) async throws -> Void) {
+        self.exerciseName = exerciseName
+        self.currentLoad = currentLoad
+        self.onSave = onSave
+        _input = State(initialValue: Self.localizedNumber(currentLoad))
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    LabeledContent("Esercizio", value: exerciseName)
+                    LabeledContent("Carico attuale", value: GMFormat.quantity(currentLoad, unit: "kg"))
+                }
+
+                Section("Nuovo carico") {
+                    HStack {
+                        TextField("0", text: $input)
+                            .keyboardType(.decimalPad)
+                            .font(.title2.bold())
+                            .multilineTextAlignment(.trailing)
+                            .accessibilityLabel("Nuovo carico in chilogrammi")
+                        Text("kg").foregroundStyle(.secondary)
+                    }
+                }
+
+                if let error {
+                    Section {
+                        Label(error, systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote).foregroundStyle(GMColors.brand)
+                    }
+                }
+            }
+            .navigationTitle("Modifica carico")
+            .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isSaving)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Annulla") { dismiss() }.disabled(isSaving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Aggiorna") { Task { await save() } }
+                        .disabled(isSaving)
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+
+    @MainActor
+    private func save() async {
+        error = nil
+        guard let value = GMFormat.workoutLoad(from: input) else {
+            error = "Inserisci un carico valido compreso tra 0 e 10.000 kg."
+            return
+        }
+
+        isSaving = true
+        defer { isSaving = false }
+        do {
+            try await onSave(value)
+            dismiss()
+        } catch {
+            self.error = AppError.userFacing(error, fallback: "Impossibile aggiornare il carico. Riprova.").localizedDescription
         }
     }
 
-    private func parameter(_ label: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label.uppercased()).font(.caption2).foregroundStyle(.secondary)
-            Text(value).font(.subheadline.weight(.semibold))
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    private static func localizedNumber(_ value: Double) -> String {
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: "it_IT")
+        formatter.numberStyle = .decimal
+        formatter.minimumFractionDigits = 0
+        formatter.maximumFractionDigits = 2
+        return formatter.string(from: NSNumber(value: value)) ?? String(value)
     }
 }
 

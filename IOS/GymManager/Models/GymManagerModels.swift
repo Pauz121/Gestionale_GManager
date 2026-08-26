@@ -365,12 +365,21 @@ struct ProgressEntry: Codable, Identifiable, Sendable {
     let clientID: UUID
     let recordedAt: String
     let weightKg: Double?
+    let measurements: ProgressMeasurements?
     let notes: String?
     enum CodingKeys: String, CodingKey {
-        case id, notes
+        case id, measurements, notes
         case clientID = "client_id"
         case recordedAt = "recorded_at"
         case weightKg = "weight_kg"
+    }
+}
+
+struct ProgressMeasurements: Codable, Sendable {
+    let bodyFatPercent: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case bodyFatPercent = "body_fat_percent"
     }
 }
 
@@ -422,14 +431,85 @@ struct WorkoutDay: Codable, Identifiable, Sendable {
 }
 
 struct ExerciseSummary: Codable, Sendable {
+    let id: UUID?
     let name: String
     let videoURL: String?
     let description: String?
     let defaultTempo: String?
     enum CodingKeys: String, CodingKey {
-        case name, description
+        case id, name, description
         case videoURL = "video_url"
         case defaultTempo = "default_tempo"
+    }
+}
+
+struct ExerciseWorkLineSummary: Codable, Sendable {
+    let name: String
+}
+
+struct ExerciseLibraryItem: Codable, Identifiable, Sendable {
+    let id: UUID
+    let name: String
+    let muscleGroup: String?
+    let instructions: String?
+    let description: String?
+    let isSystem: Bool
+    let videoURL: String?
+    let workLine: ExerciseWorkLineSummary?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, instructions, description
+        case muscleGroup = "muscle_group"
+        case isSystem = "is_system"
+        case videoURL = "video_url"
+        case workLine = "work_line"
+    }
+}
+
+struct ExerciseVideoRecord: Codable, Identifiable, Sendable {
+    let id: UUID
+    let trainerID: UUID
+    let exerciseID: UUID
+    let sourceType: String
+    let storagePath: String?
+    let externalURL: String?
+    let originalFilename: String?
+    let mimeType: String?
+    let fileSizeBytes: Int?
+    var signedURL: URL? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case trainerID = "trainer_id"
+        case exerciseID = "exercise_id"
+        case sourceType = "source_type"
+        case storagePath = "storage_path"
+        case externalURL = "external_url"
+        case originalFilename = "original_filename"
+        case mimeType = "mime_type"
+        case fileSizeBytes = "file_size_bytes"
+    }
+}
+
+struct ExerciseVideoPayload: Encodable, Sendable {
+    let trainerID: UUID
+    let exerciseID: UUID
+    let sourceType: String
+    let storagePath: String?
+    let externalURL: String?
+    let originalFilename: String?
+    let mimeType: String?
+    let fileSizeBytes: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case trainerID = "trainer_id"
+        case exerciseID = "exercise_id"
+        case sourceType = "source_type"
+        case storagePath = "storage_path"
+        case externalURL = "external_url"
+        case originalFilename = "original_filename"
+        case mimeType = "mime_type"
+        case fileSizeBytes = "file_size_bytes"
     }
 }
 
@@ -454,6 +534,20 @@ struct ProgressionSummary: Codable, Sendable {
     enum CodingKeys: String, CodingKey { case name, cadence; case weeks = "workout_progression_weeks" }
 }
 
+struct WorkoutLoadOverride: Codable, Identifiable, Sendable {
+    let id: UUID
+    let loadKg: Double
+    let effectiveFromWeek: Int
+    let createdAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case loadKg = "load_kg"
+        case effectiveFromWeek = "effective_from_week"
+        case createdAt = "created_at"
+    }
+}
+
 struct WorkoutExercise: Codable, Identifiable, Sendable {
     let id: UUID
     let workoutDayID: UUID
@@ -468,6 +562,7 @@ struct WorkoutExercise: Codable, Identifiable, Sendable {
     let tempoOverride: String?
     let exercise: ExerciseSummary?
     let progression: ProgressionSummary?
+    let loadOverrides: [WorkoutLoadOverride]?
 
     enum CodingKeys: String, CodingKey {
         case id, sets, repetitions, notes, exercise, progression
@@ -478,6 +573,36 @@ struct WorkoutExercise: Codable, Identifiable, Sendable {
         case exerciseOrder = "exercise_order"
         case methodMode = "method_mode"
         case tempoOverride = "tempo_override"
+        case loadOverrides = "load_overrides"
+    }
+
+
+    func resolvedLoad(forWeek week: Int) -> Double? {
+        let applicable = loadOverrides?
+            .filter { $0.effectiveFromWeek <= week }
+            .max { $0.effectiveFromWeek < $1.effectiveFromWeek }
+        return applicable?.loadKg ?? loadKg
+    }
+}
+
+struct WorkoutLoadUpdatePayload: Encodable, Sendable {
+    let exerciseID: UUID
+    let loadKg: Double
+
+    enum CodingKeys: String, CodingKey {
+        case exerciseID = "p_exercise_id"
+        case loadKg = "p_load_kg"
+    }
+}
+
+struct WorkoutLoadUpdateResult: Decodable, Sendable {
+    let exerciseID: UUID
+    let loadKg: Double
+    let effectiveFromWeek: Int
+
+    enum CodingKeys: String, CodingKey {
+        case exerciseID = "exerciseId"
+        case loadKg, effectiveFromWeek
     }
 }
 
@@ -772,6 +897,29 @@ struct AdminDashboardData: Codable, Sendable {
     let activity: [AdminActivity]
     let onlineWindowSeconds: Int
     let generatedAt: String
+}
+
+struct AdminCreateTrainerRequest: Encodable, Sendable {
+    let username: String
+    let password: String
+    let firstName: String
+    let lastName: String
+    let businessName: String?
+    let contactEmail: String?
+    let phone: String?
+    let maxClients: Int
+}
+
+struct AdminCreatedTrainer: Decodable, Sendable {
+    let id: UUID
+    let username: String
+    let status: AccountStatus
+    let isDemo: Bool
+    let maxClients: Int
+}
+
+struct AdminCreateTrainerResponse: Decodable, Sendable {
+    let trainer: AdminCreatedTrainer
 }
 
 struct TrainerHomeSnapshot: Sendable {

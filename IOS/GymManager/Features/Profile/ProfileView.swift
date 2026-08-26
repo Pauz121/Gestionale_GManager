@@ -50,6 +50,14 @@ struct ProfileView: View {
                         if let phone = trainer.phone, !phone.isEmpty { LabeledContent("Telefono", value: phone) }
                         LabeledContent("Clienti massimi", value: "\(trainer.maxClients)")
                     }
+
+                    Section("Strumenti Trainer") {
+                        NavigationLink {
+                            ExerciseLibraryView(user: user)
+                        } label: {
+                            Label("Libreria esercizi e video", systemImage: "play.rectangle.on.rectangle")
+                        }
+                    }
                 }
 
                 if let error = model.error {

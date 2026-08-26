@@ -28,8 +28,11 @@
 - [ ] task iOS visibile su Desktop
 - [ ] completamento task Desktop visibile dopo refresh iOS
 - [ ] ricerca/filtro clienti
-- [ ] workout senza azioni di modifica
+- [ ] workout con sola modifica del carico operativo consentito
 - [ ] progressione settimana corrente e selezione settimana
+- [ ] modifica carico con virgola italiana, rollback su errore e persistenza dopo riavvio
+- [ ] stessa `exercise_id` in due sessioni: cambia soltanto l'istanza selezionata
+- [ ] settimane precedenti mantengono il carico storico
 - [ ] nutrizione senza editor
 - [ ] upload foto, metadata e signed URL
 - [ ] rinnovo pagamento con nuova scadenza coerente
@@ -39,6 +42,7 @@
 - [ ] Trainer A non legge Clienti Trainer B
 - [ ] Trainer A non legge appuntamenti/Agenda Trainer B
 - [ ] Trainer A non legge workout/nutrizione Trainer B
+- [ ] Trainer A non modifica il carico di un'istanza workout Trainer B
 - [ ] Trainer A non legge o carica foto nel path Trainer B
 - [ ] Trainer A non legge pagamenti Trainer B
 - [ ] Trainer non può invocare `admin-dashboard`

@@ -32,13 +32,14 @@
         <string>UIInterfaceOrientationLandscapeRight</string>
     </array>
     <key>NSCameraUsageDescription</key>
-    <string>GymManager usa la fotocamera per acquisire le foto di progresso dei clienti.</string>
+    <string>GymManager usa la fotocamera quando scegli di acquisire foto di progresso o registrare video tecnici degli esercizi.</string>
     <key>NSPhotoLibraryUsageDescription</key>
-    <string>GymManager accede alle foto selezionate per caricare i progressi del cliente.</string>
+    <string>GymManager accede soltanto alle foto e ai video che selezioni per i progressi e la Libreria Esercizi.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>GymManager usa il microfono soltanto durante la registrazione di un video tecnico con audio.</string>
     <key>SUPABASE_URL</key>
     <string>$(SUPABASE_URL)</string>
     <key>SUPABASE_PUBLISHABLE_KEY</key>
     <string>$(SUPABASE_PUBLISHABLE_KEY)</string>
 </dict>
 </plist>
-

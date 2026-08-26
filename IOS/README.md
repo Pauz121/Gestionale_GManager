@@ -54,7 +54,7 @@ La password non viene memorizzata. La sessione Supabase usa lo storage Keychain 
 - Agenda condivisa con Desktop: CRUD, priorità, data/ora e cliente opzionali, completamento
 - ricerca e filtro clienti
 - dettaglio cliente mobile-first
-- workout e progressioni in sola lettura, inclusa settimana corrente e link video
+- workout e progressioni consultabili per settimana, con modifica del solo carico operativo sull'istanza del piano cliente attivo
 - nutrizione in sola lettura con modalità, target, giorni, pasti, quantità e macro
 - gallery foto, fotocamera/libreria, ridimensionamento e upload nello Storage esistente
 - abbonamenti e registrazione pagamento tramite RPC condivisa

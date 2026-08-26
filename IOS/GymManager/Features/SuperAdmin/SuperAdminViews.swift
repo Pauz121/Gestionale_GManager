@@ -13,6 +13,88 @@ final class AdminDashboardViewModel: ObservableObject {
     }
 }
 
+@MainActor
+final class AdminCreateTrainerViewModel: ObservableObject {
+    @Published var username = ""
+    @Published var password = ""
+    @Published var passwordConfirmation = ""
+    @Published var firstName = ""
+    @Published var lastName = ""
+    @Published var businessName = ""
+    @Published var contactEmail = ""
+    @Published var phone = ""
+    @Published var maxClients = 25
+    @Published var isSaving = false
+    @Published var error: String?
+
+    func createTrainer() async -> AdminCreatedTrainer? {
+        error = nil
+
+        do {
+            let request = try validatedRequest()
+            isSaving = true
+            defer {
+                isSaving = false
+                password = ""
+                passwordConfirmation = ""
+            }
+            return try await GymManagerRepository.shared.createTrainer(request)
+        } catch {
+            self.error = AppError.userFacing(
+                error,
+                fallback: "Creazione del Trainer non riuscita."
+            ).localizedDescription
+            return nil
+        }
+    }
+
+    private func validatedRequest() throws -> AdminCreateTrainerRequest {
+        let cleanUsername = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanFirstName = firstName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanLastName = lastName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanEmail = contactEmail.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard cleanUsername.range(
+            of: #"^[A-Za-z][A-Za-z0-9._-]{2,31}$"#,
+            options: .regularExpression
+        ) != nil else {
+            throw AppError.validation("Lo username deve avere 3-32 caratteri, iniziare con una lettera e usare solo lettere, numeri, punto, trattino o underscore.")
+        }
+        guard !cleanFirstName.isEmpty, !cleanLastName.isEmpty else {
+            throw AppError.validation("Nome e cognome sono obbligatori.")
+        }
+        guard password.count >= 12 else {
+            throw AppError.validation("La password deve contenere almeno 12 caratteri.")
+        }
+        guard password == passwordConfirmation else {
+            throw AppError.validation("Le due password non coincidono.")
+        }
+        if !cleanEmail.isEmpty,
+           cleanEmail.range(of: #"^[^\s@]+@[^\s@]+\.[^\s@]+$"#, options: .regularExpression) == nil {
+            throw AppError.validation("Inserisci un indirizzo email valido.")
+        }
+        guard (1...100_000).contains(maxClients) else {
+            throw AppError.validation("Il limite clienti deve essere compreso tra 1 e 100.000.")
+        }
+
+        return AdminCreateTrainerRequest(
+            username: cleanUsername,
+            password: password,
+            firstName: cleanFirstName,
+            lastName: cleanLastName,
+            businessName: optionalValue(businessName),
+            contactEmail: cleanEmail.isEmpty ? nil : cleanEmail,
+            phone: optionalValue(phone),
+            maxClients: maxClients
+        )
+    }
+
+    private func optionalValue(_ value: String) -> String? {
+        let cleanValue = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleanValue.isEmpty ? nil : cleanValue
+    }
+}
+
 struct AdminDashboardView: View {
     @StateObject private var model = AdminDashboardViewModel()
 
@@ -96,6 +178,9 @@ struct AdminActivitiesView: View {
 struct AdminTrainersView: View {
     @StateObject private var model = AdminDashboardViewModel()
     @State private var search = ""
+    @State private var isPresentingCreateTrainer = false
+    @State private var createdTrainer: AdminCreatedTrainer?
+    @State private var createdUsername: String?
 
     private var trainers: [AdminTrainerSummary] {
         guard let rows = model.data?.trainers else { return [] }
@@ -118,9 +203,140 @@ struct AdminTrainersView: View {
             }
             .searchable(text: $search, prompt: "Cerca Trainer")
             .navigationTitle("Trainer")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        isPresentingCreateTrainer = true
+                    } label: {
+                        Label("Nuovo Trainer", systemImage: "person.badge.plus")
+                    }
+                    .accessibilityHint("Apre il modulo per registrare un nuovo account Trainer")
+                }
+            }
             .gmPageBackground()
             .refreshable { await model.load() }
             .task { if model.data == nil { await model.load() } }
+            .sheet(isPresented: $isPresentingCreateTrainer, onDismiss: {
+                guard let trainer = createdTrainer else { return }
+                createdTrainer = nil
+                createdUsername = trainer.username
+                Task { await model.load() }
+            }) {
+                AdminCreateTrainerView { trainer in
+                    createdTrainer = trainer
+                }
+            }
+            .alert(
+                "Trainer creato",
+                isPresented: Binding(
+                    get: { createdUsername != nil },
+                    set: { if !$0 { createdUsername = nil } }
+                )
+            ) {
+                Button("OK") { createdUsername = nil }
+            } message: {
+                Text("L’account @\(createdUsername ?? "") è attivo e può accedere a GymManager.")
+            }
+        }
+    }
+}
+
+private struct AdminCreateTrainerView: View {
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var model = AdminCreateTrainerViewModel()
+
+    let onCreated: (AdminCreatedTrainer) -> Void
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Username", text: $model.username)
+                        .textContentType(.username)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+
+                    SecureField("Password", text: $model.password)
+                        .textContentType(.newPassword)
+                    SecureField("Conferma password", text: $model.passwordConfirmation)
+                        .textContentType(.newPassword)
+                } header: {
+                    Text("Accesso")
+                } footer: {
+                    Text("Lo username deve essere univoco. La password deve contenere almeno 12 caratteri e non viene salvata nell’app.")
+                }
+
+                Section("Informazioni Trainer") {
+                    TextField("Nome", text: $model.firstName)
+                        .textContentType(.givenName)
+                    TextField("Cognome", text: $model.lastName)
+                        .textContentType(.familyName)
+                    TextField("Attività / studio (opzionale)", text: $model.businessName)
+                        .textContentType(.organizationName)
+                    TextField("Email di contatto (opzionale)", text: $model.contactEmail)
+                        .textContentType(.emailAddress)
+                        .textInputAutocapitalization(.never)
+                        .keyboardType(.emailAddress)
+                        .autocorrectionDisabled()
+                    TextField("Telefono (opzionale)", text: $model.phone)
+                        .textContentType(.telephoneNumber)
+                        .keyboardType(.phonePad)
+                }
+
+                Section {
+                    Stepper(value: $model.maxClients, in: 1...100_000) {
+                        LabeledContent("Numero massimo clienti", value: "\(model.maxClients)")
+                    }
+                } header: {
+                    Text("Limite clienti")
+                } footer: {
+                    Text("Il limite considera tutti i clienti registrati dal Trainer e potrà essere modificato dal Super Admin.")
+                }
+
+                Section {
+                    Label(
+                        "L’account creato dal Super Admin viene attivato immediatamente.",
+                        systemImage: "checkmark.shield.fill"
+                    )
+                    .font(.footnote)
+                    .foregroundStyle(GMColors.success)
+                }
+
+                if let error = model.error {
+                    Section {
+                        Label(error, systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(GMColors.brand)
+                            .accessibilityLabel("Errore: \(error)")
+                    }
+                }
+            }
+            .navigationTitle("Nuovo Trainer")
+            .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(model.isSaving)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Annulla") { dismiss() }
+                        .disabled(model.isSaving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        Task {
+                            if let trainer = await model.createTrainer() {
+                                onCreated(trainer)
+                                dismiss()
+                            }
+                        }
+                    } label: {
+                        if model.isSaving {
+                            ProgressView()
+                        } else {
+                            Text("Crea")
+                        }
+                    }
+                    .disabled(model.isSaving)
+                }
+            }
         }
     }
 }

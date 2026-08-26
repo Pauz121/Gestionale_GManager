@@ -1,5 +1,17 @@
 import SwiftUI
 
+enum HomeAppointmentsPresentation {
+    static let maximumVisible = 3
+
+    static func visibleCount(total: Int) -> Int {
+        min(max(0, total), maximumVisible)
+    }
+
+    static func showsViewAll(total: Int) -> Bool {
+        total > maximumVisible
+    }
+}
+
 @MainActor
 final class TrainerHomeViewModel: ObservableObject {
     @Published var snapshot: TrainerHomeSnapshot?
@@ -50,6 +62,7 @@ final class TrainerHomeViewModel: ObservableObject {
 
 struct TrainerHomeView: View {
     let user: GMUser
+    @Binding var selectedTab: TrainerTab
     @StateObject private var model = TrainerHomeViewModel()
     @State private var editingTask: AgendaTask?
 
@@ -76,10 +89,43 @@ struct TrainerHomeView: View {
                     GMErrorView(message: error) { reload() }.listRowBackground(Color.clear)
                 } else if let snapshot = model.snapshot {
                     Section {
-                        TodayAppointmentsCard(appointments: scheduledAppointments, user: user)
-                            .listRowInsets(EdgeInsets())
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
+                        if scheduledAppointments.isEmpty {
+                            Label("Nessun appuntamento oggi", systemImage: "calendar.badge.checkmark")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .padding(.vertical, 7)
+                        } else {
+                            ForEach(scheduledAppointments.prefix(HomeAppointmentsPresentation.maximumVisible)) { appointment in
+                                appointmentLink(appointment)
+                            }
+
+                            if HomeAppointmentsPresentation.showsViewAll(total: scheduledAppointments.count) {
+                                Button {
+                                    selectedTab = .calendar
+                                } label: {
+                                    HStack {
+                                        Text("Vedi tutti").font(.subheadline.weight(.semibold))
+                                        Spacer()
+                                        Image(systemName: "arrow.right")
+                                    }
+                                    .foregroundStyle(GMColors.brand)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    } header: {
+                        HStack {
+                            Text("APPUNTAMENTI DI OGGI")
+                            Spacer()
+                            Text("\(scheduledAppointments.count)")
+                                .font(.caption.bold())
+                                .foregroundStyle(GMColors.brand)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(GMColors.brand.opacity(0.10))
+                                .clipShape(Capsule())
+                        }
                     }
 
                     Section {
@@ -150,54 +196,24 @@ struct TrainerHomeView: View {
         }
     }
 
-    private func reload() { Task { await model.load() } }
-}
-
-private struct TodayAppointmentsCard: View {
-    let appointments: [Appointment]
-    let user: GMUser
-
-    var body: some View {
-        GMCard {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("APPUNTAMENTI DI OGGI").font(.caption2.bold()).foregroundStyle(GMColors.brand)
-                    Text("\(appointments.count)").font(.system(size: 30, weight: .bold, design: .rounded))
-                }
-                Spacer()
-                Image(systemName: "calendar").font(.title2).foregroundStyle(GMColors.brand)
+    @ViewBuilder
+    private func appointmentLink(_ appointment: Appointment) -> some View {
+        if appointment.appointmentType == .training, appointment.workoutPlanID != nil {
+            NavigationLink {
+                AppointmentWorkoutFlowView(appointment: appointment, user: user)
+            } label: {
+                HomeAppointmentRow(appointment: appointment)
             }
-            Divider().padding(.vertical, 4)
-            if appointments.isEmpty {
-                Text("Nessun appuntamento programmato").foregroundStyle(.secondary).padding(.vertical, 12)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(appointments) { appointment in
-                            Group {
-                                if appointment.appointmentType == .training, appointment.workoutPlanID != nil {
-                                    NavigationLink {
-                                        AppointmentWorkoutFlowView(appointment: appointment, user: user)
-                                    } label: {
-                                        HomeAppointmentRow(appointment: appointment)
-                                    }
-                                } else {
-                                    NavigationLink {
-                                        HomeAppointmentSummaryView(appointment: appointment)
-                                    } label: {
-                                        HomeAppointmentRow(appointment: appointment)
-                                    }
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            if appointment.id != appointments.last?.id { Divider() }
-                        }
-                    }
-                }
-                .frame(maxHeight: 290)
+        } else {
+            NavigationLink {
+                HomeAppointmentSummaryView(appointment: appointment)
+            } label: {
+                HomeAppointmentRow(appointment: appointment)
             }
         }
     }
+
+    private func reload() { Task { await model.load() } }
 }
 
 private struct HomeAppointmentRow: View {
@@ -205,17 +221,39 @@ private struct HomeAppointmentRow: View {
 
     var body: some View {
         HStack(spacing: GMSpacing.medium) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(GMDate.displayTime(appointment.startsAt)).font(.caption.bold()).foregroundStyle(GMColors.brand)
-                Text(appointment.clientName).font(.headline).foregroundStyle(.primary)
-                Text(appointment.title).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+            Text(GMDate.displayTime(appointment.startsAt))
+                .font(.subheadline.monospacedDigit().weight(.bold))
+                .foregroundStyle(GMColors.brand)
+                .frame(width: 48, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(appointment.clientName).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                HStack(spacing: 4) {
+                    Text(appointmentSummary)
+                    Text("·")
+                    Text(GMFormat.duration(start: appointment.startDate, end: appointment.endDate))
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
             }
             Spacer()
-            Image(systemName: appointment.workoutPlanID == nil ? "chevron.right" : "dumbbell.fill")
-                .foregroundStyle(appointment.workoutPlanID == nil ? Color.secondary : GMColors.brand)
+            Image(systemName: appointment.appointmentType == .training ? "dumbbell.fill" : "calendar")
+                .font(.subheadline)
+                .foregroundStyle(appointment.appointmentType == .training ? GMColors.brand : Color.secondary)
         }
-        .padding(.vertical, 10)
+        .padding(.vertical, 3)
         .contentShape(Rectangle())
+    }
+
+    private var appointmentSummary: String {
+        let session = appointment.title
+            .replacingOccurrences(of: "Allenamento —", with: "")
+            .replacingOccurrences(of: "Allenamento -", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if appointment.appointmentType == .training, !session.isEmpty {
+            return "Allenamento · \(session)"
+        }
+        return appointment.appointmentType.label
     }
 }
 
